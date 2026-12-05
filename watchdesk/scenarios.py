@@ -32,6 +32,8 @@ def run_scenario(name: str, root: Path) -> str:
         "missing-middle": "missing-middle",
         "revoke-delivery": "revoke-delivery/report.txt",
         "version-switch": "version-switch",
+        "sealed-ledger": "sealed-ledger/summary.txt",
+        "sealed-missing-tail": "sealed-missing-tail/summary.txt",
     }
     target = mapping.get(name, "")
     path = (root / target).resolve()

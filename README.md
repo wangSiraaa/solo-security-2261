@@ -16,7 +16,8 @@
 cd /workspace
 python3 -m watchdesk --help
 
-# 一键跑完题目中的紧急携带矩阵、成功交班、漏回执、撤签收、换版
+# 一键跑完题目中的紧急携带矩阵、成功交班、漏回执、撤签收、换版，
+# 以及封存旧版/编册/借阅柜领还与“少区间末拍”
 bash demo.sh
 
 # 或通过 CLI 内置入口
@@ -185,6 +186,76 @@ python3 -m watchdesk --state "$V" coverage pair2 --from-beat 1 --to-beat 4
 ```
 
 查询会逐拍显示实际生效版本；已经开始的上下文保留其规则版本，不会因换版被静默重判。
+
+## 封存材料、编册与借阅柜
+
+这一层把“谁在什么时候、凭什么证据，实际借走了哪些台账片段”固定下来。它不改变前文的覆盖率判定，而是在其之上做**版本隔离 → 编册 → 领还**。
+
+### 用 Git 工作树隔出旧版
+
+`seal` 把当前 `ledger.jsonl` 提交进 `--state` 下的 `.seal-repo`，打出 `seal-<id>` 标签，再把该提交检出为独立工作树 `seal-worktrees/<id>/`。之后主台账继续增长，旧版工作树保持封存边界原样，可随时复看：
+
+```bash
+W="python3 -m watchdesk --state $D"
+$W register-case CASE-A --shift noon --owner a-heng --beat 1 --beat 2 --beat 3
+$W seal SEAL-A --shift noon --case CASE-A --by archivist --boundary-beat 3
+```
+
+封存记录钉住 `old_version_commit`、`boundary_seq` 与 `worktree_path`。
+
+### 编册：把当时已签与后来才知分开
+
+`compile` 从**旧版工作树**重放“封存边界前”的证据，与主台账“边界后”的证据对照，逐拍标注：
+
+- `at_time_signed`：边界前已有逐拍处理回执；
+- `later_known`：边界前没有、后来才到的处理回执；
+- `later_corrected`：并入了同案的合法更正；
+- `missing`：无逐拍处理回执的缺口页。
+
+同时按案归属隐去邻案拍次，按责任人隐去其在其他班次的记录，但**交班身份页永不隐去**，仍能证实该册对应哪次交班；另附一张只列范围、不泄露内容的“隐去说明页”。每页带引用序号（`ledger_seqs` / 回执号）与 `content_hash`，`verify-bundle` 按哈希复核，篡改即失败。
+
+```bash
+$W compile SEAL-A --rule seal3 --from-beat 1 --to-beat 3 --case CASE-A --bundle B-A
+$W bundle B-A
+$W verify-bundle B-A
+```
+
+### 借阅柜：授权人 / 阅览室 / 领还
+
+发放时**再查当前获准范围与更正状态后出册**（旧快照不追改，但新发放看新边界）。任一步不满足就停在柜台，并记一条 `loan.refused`：
+
+| 情形 | 结果 |
+|---|---|
+| 申请人是未获准的替班人 | `applicant_not_authorized` |
+| 会同核阅申请超出“后来更正区间” | `outside_authorized_scope` |
+| 离线授权但阅览室已关门/非当日 | `reading_room_closed` |
+| 核书席已陪另一位在借调阅 | `verification_desk_occupied` |
+| 请求含邻案拍或缺口页 | `incomplete_bundle`，并列出“少交哪一页” |
+| 某拍已合法改派邻案 | `foreign_case_correction` |
+
+```bash
+$W authorize alice --case CASE-A --role sole --offline \
+  --valid-through 2026-11-26T18:00:00+08:00 --by cabinet --receipt AUTH-A
+$W room READ --close 2026-11-26T17:00:00+08:00 --by cabinet --receipt ROOM
+$W apply APP1 B-A --applicant alice --case CASE-A --at 2026-11-26T13:00:00+08:00 --destination READ
+$W issue APP1 --at 2026-11-26T13:00:00+08:00 --by cabinet
+$W give-back LO-APP1 --at 2026-11-26T14:00:00+08:00 --by cabinet
+$W loans        # 发还后历史仍可查
+```
+
+### 晚变更：妨碍继续发放，但不抹已领历史
+
+`correct --kind reassign_case` 把某一拍合法改派给邻案。此后同一分册的新申请被 `foreign_case_correction` 拦下；已经领出的借阅不追溯改写——`page-truth` 显示该页“不再代表本册”，`reappointments` 区分“已还/在借”：在借的须另约，已还只留痕。
+
+```bash
+$W correct CORR-1 --seal SEAL-A --beat 2 --kind reassign_case --case CASE-N --by nora --receipt C-1
+$W apply APP4 B-A --applicant alice --case CASE-A --from-beat 1 --to-beat 2
+$W issue APP4 --by cabinet           # 停止在柜台：foreign_case_correction
+$W page-truth B-A --beat 2
+$W reappointments --seal SEAL-A
+```
+
+`demo.sh` 的 `sealed-ledger/`（隔离旧版、当时/后来、隐去邻案、完整借还、晚变更）与 `sealed-missing-tail/`（少区间末拍、查少交哪页）即为上述流程的可复跑样例。
 
 ## 设计边界
 

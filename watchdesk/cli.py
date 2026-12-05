@@ -17,6 +17,7 @@ from .operations import (
     register_rule_file, stop_rule, tick,
 )
 from .reporting import dumps, render_coverage
+from . import sealed as sealed_mod
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -150,8 +151,114 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("scenario", help="运行内置教学/验收场景")
     s.add_argument("name", choices=[
-        "emergency-matrix", "success", "missing-middle", "revoke-delivery", "version-switch", "all"])
+        "emergency-matrix", "success", "missing-middle", "revoke-delivery",
+        "version-switch", "sealed-ledger", "sealed-missing-tail", "all"])
     s.add_argument("--root", default="/tmp/watchdesk-scenarios")
+
+    # ---- 封存 / 编册 / 借阅柜 ----
+    s = sub.add_parser("register-case", help="登记案与交班身份（班次/责任人）")
+    s.add_argument("case_id")
+    s.add_argument("--shift", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--device")
+    s.add_argument("--label")
+    s.add_argument("--beat", action="append", type=int, default=[], dest="beats",
+                   help="该案名下先占的拍号（用于区分邻案）")
+    s.add_argument("--by")
+    s.add_argument("--receipt")
+
+    s = sub.add_parser("seal", help="封存值勤材料：用 Git 工作树隔出旧版")
+    s.add_argument("seal_id")
+    s.add_argument("--shift", required=True)
+    s.add_argument("--case", required=True, dest="case_id")
+    s.add_argument("--by", required=True)
+    s.add_argument("--boundary-beat", type=int)
+    s.add_argument("--repo")
+    s.add_argument("--at")
+    s.add_argument("--note")
+    s.add_argument("--receipt")
+
+    s = sub.add_parser("correct", help="登记对封存材料的合法更正/改派")
+    s.add_argument("correction_id")
+    s.add_argument("--seal", required=True, dest="seal_id")
+    s.add_argument("--beat", type=int, required=True)
+    s.add_argument("--kind", required=True,
+                   choices=["revise_content", "reassign_case"])
+    s.add_argument("--case", dest="case_id")
+    s.add_argument("--rule")
+    s.add_argument("--reason")
+    s.add_argument("--new-body")
+    s.add_argument("--by", required=True)
+    s.add_argument("--receipt", required=True)
+
+    s = sub.add_parser("compile", help="编册端：按实际区间/证据规则/合法更正生成可校证分册")
+    s.add_argument("seal_id")
+    s.add_argument("--rule", required=True)
+    s.add_argument("--from-beat", type=int, required=True)
+    s.add_argument("--to-beat", type=int, required=True)
+    s.add_argument("--case", dest="case_id")
+    s.add_argument("--bundle")
+    s.add_argument("--by")
+    s.add_argument("--receipt")
+
+    s = sub.add_parser("bundle", help="查看分册页面、隐去范围与缺口")
+    s.add_argument("bundle_id")
+    s.add_argument("--json-output", action="store_true")
+
+    sub.add_parser("verify-bundle", help="按内容哈希校验分册与目录未被篡改").add_argument("bundle_id")
+
+    s = sub.add_parser("authorize", help="借阅柜：登记与案相关的授权人及获准范围")
+    s.add_argument("person")
+    s.add_argument("--case", required=True, dest="case_id")
+    s.add_argument("--role", required=True, choices=["sole", "joint"])
+    s.add_argument("--from-beat", type=int)
+    s.add_argument("--to-beat", type=int)
+    s.add_argument("--offline", action="store_true")
+    s.add_argument("--valid-through")
+    s.add_argument("--by", required=True)
+    s.add_argument("--receipt", required=True)
+
+    s = sub.add_parser("room", help="借阅柜：配置离线阅览室关门时刻")
+    s.add_argument("room_id")
+    s.add_argument("--close", required=True, dest="close_time")
+    s.add_argument("--by", required=True)
+    s.add_argument("--receipt", required=True)
+
+    s = sub.add_parser("apply", help="提交调阅申请（原编号）")
+    s.add_argument("application_id")
+    s.add_argument("bundle_id")
+    s.add_argument("--applicant", required=True)
+    s.add_argument("--case", dest="case_id")
+    s.add_argument("--from-beat", type=int)
+    s.add_argument("--to-beat", type=int)
+    s.add_argument("--at")
+    s.add_argument("--destination")
+    s.add_argument("--verification-desk")
+    s.add_argument("--by")
+    s.add_argument("--receipt")
+
+    s = sub.add_parser("issue", help="柜台发放：查当前获准范围与更正状态后出册")
+    s.add_argument("application_id")
+    s.add_argument("--at")
+    s.add_argument("--by")
+    s.add_argument("--receipt")
+    s.add_argument("--verification-desk")
+
+    s = sub.add_parser("give-back", help="柜台实际发还；发还历史可查")
+    s.add_argument("loan_id")
+    s.add_argument("--at")
+    s.add_argument("--by")
+    s.add_argument("--receipt")
+    s.add_argument("--condition")
+
+    sub.add_parser("loans", help="查看领还历史与当前在借")
+
+    s = sub.add_parser("page-truth", help="核对某页是否真实，及其被谁按旧快照领过")
+    s.add_argument("bundle_id")
+    s.add_argument("--beat", type=int, required=True)
+
+    s = sub.add_parser("reappointments", help="晚变更后谁还须另约")
+    s.add_argument("--seal", dest="seal_id")
 
     return p
 
@@ -298,6 +405,138 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 from .reporting import render_desk
                 print(render_desk(st))
+        elif args.cmd == "register-case":
+            rec = sealed_mod.register_case(desk, args.case_id, args.shift, args.owner,
+                                           device=args.device, label=args.label,
+                                           beats=args.beats, by=args.by, receipt=args.receipt)
+            _print(rec, args.json, f"已登记案 {args.case_id}：班次 {args.shift}，责任人 {args.owner}")
+        elif args.cmd == "seal":
+            rec = sealed_mod.create_seal(desk, args.seal_id, shift=args.shift, by=args.by,
+                                         case_id=args.case_id, boundary_beat=args.boundary_beat,
+                                         repo_root=args.repo, at=args.at, note=args.note,
+                                         receipt=args.receipt)
+            d = rec["data"]
+            _print(rec, args.json,
+                   f"已封存 {args.seal_id}：旧版提交 {d['old_version_commit'][:10]}…，"
+                   f"工作树 {d['worktree_path']}，边界序号 {d['boundary_seq']}")
+        elif args.cmd == "correct":
+            rec = sealed_mod.file_correction(desk, args.correction_id, seal_id=args.seal_id,
+                                             beat=args.beat, kind=args.kind, by=args.by,
+                                             receipt=args.receipt, case_id=args.case_id,
+                                             rule_id=args.rule, reason=args.reason,
+                                             new_body=args.new_body)
+            d = rec["data"]
+            _print(rec, args.json,
+                   f"已登记更正 {args.correction_id}（第{d['beat']}拍，{'妨碍继续发放' if d['blocks_issuance'] else '同案合法更正'}）")
+        elif args.cmd == "compile":
+            bundle = sealed_mod.compile_bundle(desk, seal_id=args.seal_id, rule_id=args.rule,
+                                               from_beat=args.from_beat, to_beat=args.to_beat,
+                                               case_id=args.case_id, bundle_id=args.bundle,
+                                               compiled_by=args.by, receipt=args.receipt)
+            _print(bundle, args.json,
+                   f"已编册 {bundle['bundle_id']}：{bundle['page_count']} 页；"
+                   f"支持拍 {bundle['supported_beats']}；缺口 {bundle['missing_beats']}；"
+                   f"隐去 {bundle['redacted_beats']}；目录哈希 {bundle['catalog_hash'][:12]}…")
+        elif args.cmd == "bundle":
+            st = desk.state()
+            bundle = next((b for b in st["bundles"] if b["bundle_id"] == args.bundle_id), None)
+            if not bundle:
+                raise DeskError(f"找不到分册 {args.bundle_id}")
+            if args.json:
+                print(json.dumps(bundle, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(f"分册 {bundle['bundle_id']}：案 {bundle['case_id']}，规则 {bundle['rule_id']} "
+                      f"第{bundle['from_beat']}–{bundle['to_beat']}拍，{bundle['page_count']} 页，"
+                      f"目录哈希 {bundle['catalog_hash'][:16]}…")
+                for p in bundle["pages"]:
+                    beat = "" if p.get("beat") is None else f"第{p['beat']}拍 "
+                    vis = "" if p["visibility"] == "visible" else f" [隐去:{p['visibility']}]"
+                    print(f"  p{p['page_no']:02d} {beat}[{p['class']}]{vis} {p['title']}: {p['body']}")
+        elif args.cmd == "verify-bundle":
+            result = sealed_mod.verify_bundle(desk, args.bundle_id)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(("校验通过：分册内容与目录哈希一致" if result["ok"] else "校验失败")
+                      + f"（{result['page_count']} 页）")
+                for p in result["problems"]:
+                    print("  问题:", p)
+        elif args.cmd == "authorize":
+            rec = sealed_mod.grant_authorization(
+                desk, args.person, args.case_id, scope_from=args.from_beat,
+                scope_to=args.to_beat, role=args.role, by=args.by, receipt=args.receipt,
+                offline_required=args.offline, valid_through=args.valid_through)
+            _print(rec, args.json, f"授权 {args.person} 核阅案 {args.case_id}（{args.role}）")
+        elif args.cmd == "room":
+            rec = sealed_mod.configure_room(desk, args.room_id, args.close_time, by=args.by,
+                                            receipt=args.receipt)
+            _print(rec, args.json, f"阅览室 {args.room_id} 关门时刻 {args.close_time}")
+        elif args.cmd == "apply":
+            app = sealed_mod.apply_loan(
+                desk, args.application_id, args.bundle_id, args.applicant, case_id=args.case_id,
+                from_beat=args.from_beat, to_beat=args.to_beat, at=args.at,
+                destination=args.destination, verification_desk=args.verification_desk,
+                by=args.by, receipt=args.receipt)
+            _print(app, args.json,
+                   f"申请 {args.application_id}：{args.applicant} 借 {args.bundle_id} 第{app['from_beat']}–{app['to_beat']}拍")
+        elif args.cmd == "issue":
+            result = sealed_mod.issue_loan(desk, args.application_id, at=args.at, by=args.by,
+                                           receipt=args.receipt, verification_desk=args.verification_desk)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+            elif result.get("issued"):
+                print(f"已发放 {result['loan_id']}：{result['applicant']} 领到分册 "
+                      f"{result['bundle_id']} 第{result['from_beat']}–{result['to_beat']}拍，"
+                      f"页面 {[p['page_no'] for p in result['pages']]}")
+            else:
+                print(f"停止在柜台：{result['code']}；{result['detail']['reason']}")
+                if result["code"] == "incomplete_bundle":
+                    mp = result["detail"]["missing_pages"]
+                    print("  缺页: " + "; ".join(f"第{m['beat']}拍(页{m['page_no']}) {m['reason']}" for m in mp))
+                if result["code"] == "foreign_case_correction":
+                    print("  改派拍: " + "; ".join(f"第{b['beat']}拍→案{b['assigned_case']}" for b in result["detail"]["blocking"]))
+        elif args.cmd == "give-back":
+            result = sealed_mod.return_loan(desk, args.loan_id, at=args.at, by=args.by,
+                                            receipt=args.receipt, condition=args.condition)
+            _print(result, args.json,
+                   f"已发还 {args.loan_id}（{result['returned_at']}），发还历史可查")
+        elif args.cmd == "loans":
+            loans = sealed_mod.list_loans(desk)
+            if args.json:
+                print(json.dumps(loans, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                if not loans:
+                    print("无借阅记录")
+                for ln in loans:
+                    state = "已还" if ln.get("returned") else "在借"
+                    rets = ",".join(r["returned_at"] for r in ln.get("returns") or [])
+                    print(f"  {ln['loan_id']} {ln['applicant']} {ln['bundle_id']} "
+                          f"第{ln['from_beat']}–{ln['to_beat']}拍 [{state}]"
+                          + (f" 发还={rets}" if rets else ""))
+        elif args.cmd == "page-truth":
+            result = sealed_mod.page_truth(desk, args.bundle_id, args.beat)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                truth = "仍代表本册责任" if result["still_true"] else f"已改由案 {result['reassigned_to']} 负责，不再代表本册"
+                print(f"分册 {result['bundle_id']} 第{result['beat']}拍 页{result['page_no']} "
+                      f"[{result['page_class']}] {truth}")
+                for h in result["holders"]:
+                    note = "仍是当前页" if h["matches_current"] else (
+                        "仍持旧快照，须另约" if h["must_reappoint"] else "仍持旧快照")
+                    print(f"  {h['loan_id']} {h['applicant']} {note} "
+                          f"{'（已还）' if h['returned'] else '（在借）'}")
+        elif args.cmd == "reappointments":
+            result = sealed_mod.reappointments(desk, args.seal_id)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                for a in result["affected"]:
+                    print(f"  {a['correction_id']} 第{a['beat']}拍→案{a['assigned_case']}："
+                          f"{a['loan_id']} {a['applicant']} "
+                          + ("须另约" if a["must_reappoint"] else "已还，不追溯改页"))
+                if not result["affected"]:
+                    print("暂无受晚变更影响的借阅")
         return 0
     except DeskError as exc:
         print(f"错误：{exc}", file=sys.stderr)

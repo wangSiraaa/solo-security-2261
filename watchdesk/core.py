@@ -109,6 +109,17 @@ def build_state(records: list[dict[str, Any]]) -> dict[str, Any]:
         "certificates": [],
         "gaps": [],
         "audits": [],
+        # 封存/编册/借阅柜（sealed.py）投影
+        "cases": [],
+        "seals": [],
+        "corrections": [],
+        "bundles": [],
+        "authorizations": [],
+        "rooms": [],
+        "applications": [],
+        "loans": [],
+        "loan_returns": [],
+        "refusals": [],
     }
 
     for rec in records:
@@ -146,15 +157,18 @@ def build_state(records: list[dict[str, Any]]) -> dict[str, Any]:
                     break
 
         elif typ == "heartbeat.received":
-            st["heartbeats"].append({**d, "beat": beat, "ts": rec.get("ts")})
+            st["heartbeats"].append({**d, "beat": beat, "ts": rec.get("ts"),
+                                     "ledger_seq": rec.get("ledger_seq")})
 
         elif typ == "event.ingested":
             ev = dict(d["event"])
             ev.setdefault("beat", beat)
+            ev["ledger_seq"] = rec.get("ledger_seq")
             st["events"].append(ev)
 
         elif typ == "processing.ack":
-            st["acks"].append({**d, "beat": d.get("beat", beat), "ts": rec.get("ts")})
+            st["acks"].append({**d, "beat": d.get("beat", beat), "ts": rec.get("ts"),
+                               "ledger_seq": rec.get("ledger_seq")})
 
         elif typ == "context.saved":
             ctx = d["context"]
@@ -201,6 +215,50 @@ def build_state(records: list[dict[str, Any]]) -> dict[str, Any]:
 
         elif typ == "audit.finding":
             st["audits"].append(d["finding"])
+
+        elif typ == "case.registered":
+            st["cases"].append(d)
+
+        elif typ == "seal.created":
+            st["seals"].append(d)
+
+        elif typ == "correction.filed":
+            st["corrections"].append(d)
+
+        elif typ == "bundle.compiled":
+            bundle = d["bundle"]
+            # 同一 bundle_id 的再次编册视为合法更正：保留历史，投影用最新。
+            st["bundles"] = [b for b in st["bundles"] if b["bundle_id"] != bundle["bundle_id"]]
+            st["bundles"].append(bundle)
+
+        elif typ == "authorization.granted":
+            st["authorizations"].append(d)
+
+        elif typ == "reading_room.configured":
+            st["rooms"].append(d)
+
+        elif typ == "loan.applied":
+            app = d["application"]
+            st["applications"] = [a for a in st["applications"]
+                                  if a["application_id"] != app["application_id"]]
+            st["applications"].append(app)
+
+        elif typ == "loan.refused":
+            st["refusals"].append(d["refusal"])
+
+        elif typ == "loan.issued":
+            loan = d["loan"]
+            loan["returned"] = False
+            st["loans"] = [ln for ln in st["loans"] if ln["loan_id"] != loan["loan_id"]]
+            st["loans"].append(loan)
+
+        elif typ == "loan.returned":
+            record = d["return"]
+            st["loan_returns"].append(record)
+            for ln in st["loans"]:
+                if ln["loan_id"] == record["loan_id"]:
+                    ln["returned"] = True
+                    ln["returned_at"] = record["returned_at"]
 
     st["events"].sort(key=lambda e: int(e.get("seq", 0)))
     return st
